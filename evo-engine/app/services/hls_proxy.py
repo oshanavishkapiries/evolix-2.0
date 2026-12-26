@@ -101,7 +101,6 @@ class HlsProxyService:
                 logger.error(f"Failed to fetch upstream playlist ({r.status_code}) from {upstream_url}")
                 return None
 
-            origin = f"{urllib.parse.urlsplit(upstream_url).scheme}://{urllib.parse.urlsplit(upstream_url).netloc}"
             lines = r.text.strip().split("\n")
             rewritten_lines = []
 
@@ -114,8 +113,8 @@ class HlsProxyService:
                     rewritten_lines.append(line)
                     continue
 
-                # Target URL
-                full_url = line if line.startswith("http") else urllib.parse.urljoin(origin, line)
+                # Resolve relative entries against the playlist URL, not just the CDN origin.
+                full_url = urllib.parse.urljoin(upstream_url, line)
 
                 # Check if next level is a sub-playlist or direct video segment
                 if ".m3u8" in line or "/pl/" in line:
@@ -142,7 +141,6 @@ class HlsProxyService:
                 logger.error(f"Failed to fetch variant playlist ({r.status_code}) from {variant_url}")
                 return None
 
-            origin = f"{urllib.parse.urlsplit(variant_url).scheme}://{urllib.parse.urlsplit(variant_url).netloc}"
             lines = r.text.strip().split("\n")
             rewritten_lines = []
 
@@ -157,12 +155,12 @@ class HlsProxyService:
                         m = re.search(r'URI="([^"]+)"', line)
                         if m:
                             uri = m.group(1)
-                            full_uri = uri if uri.startswith("http") else urllib.parse.urljoin(origin, uri)
+                            full_uri = urllib.parse.urljoin(variant_url, uri)
                             line = line.replace(f'URI="{uri}"', f'URI="{self._child(proxy_base_path, task.task_id, "segment", full_uri)}"')
                     rewritten_lines.append(line)
                     continue
 
-                full_url = line if line.startswith("http") else urllib.parse.urljoin(origin, line)
+                full_url = urllib.parse.urljoin(variant_url, line)
                 rewritten_lines.append(self._child(proxy_base_path, task.task_id, "segment", full_url))
 
             return "\n".join(rewritten_lines) + "\n"

@@ -183,6 +183,27 @@ class SegmentStreaming(unittest.IsolatedAsyncioTestCase):
         self.session.get.assert_not_called()
         self.session.head.assert_not_called()
 
+    async def test_variant_playlist_resolves_relative_segments_and_map_against_variant_url(self):
+        import urllib.parse
+
+        variant_url = "https://cdn.test/hls/abc/720p/playlist.jpg"
+        body = (
+            "#EXTM3U\n"
+            "#EXT-X-VERSION:7\n"
+            '#EXT-X-MAP:URI="init.mp4"\n'
+            "#EXTINF:4.0,\n"
+            "playlist_000.jpg\n"
+            "#EXTINF:4.0,\n"
+            "/abs/seg.ts\n"
+        )
+        self.session.get.return_value = SimpleNamespace(status_code=200, text=body)
+        task = SimpleNamespace(task_id="task-1", upstream_headers={"Referer": "https://player.test"})
+        rewritten = await self.proxy.rewrite_variant_playlist(variant_url, task, "/proxy/task-1")
+        self.assertIsNotNone(rewritten)
+        self.assertIn(urllib.parse.quote("https://cdn.test/hls/abc/720p/init.mp4"), rewritten)
+        self.assertIn(urllib.parse.quote("https://cdn.test/hls/abc/720p/playlist_000.jpg"), rewritten)
+        self.assertIn(urllib.parse.quote("https://cdn.test/abs/seg.ts"), rewritten)
+
 
 class RealCurlStreaming(unittest.IsolatedAsyncioTestCase):
     async def test_first_chunk_arrives_before_upstream_finishes_and_close_aborts(self):

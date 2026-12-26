@@ -615,5 +615,84 @@ class ProviderNotFoundSignals(unittest.TestCase):
         self.assertNotIsInstance(cm.exception, TitleNotFound)
 
 
+class CineSrcPlaylistCaptureTests(unittest.TestCase):
+    def test_is_playlist_candidate(self):
+        from app.services.cinesrc_extractor import is_playlist_candidate
+        self.assertTrue(is_playlist_candidate("https://cinesrc.st/api/playlist/abc"))
+        self.assertTrue(is_playlist_candidate("https://cdn.example/hls/id/master.m3u8", "image/jpeg"))
+        self.assertTrue(is_playlist_candidate("https://cdn.example/hls/id/720p/playlist.jpg", "image/jpeg"))
+        self.assertTrue(is_playlist_candidate("https://cdn.example/stream", "application/vnd.apple.mpegurl"))
+        self.assertFalse(is_playlist_candidate("https://cdn.example/hls/id/1080p/playlist_000.jpg", "image/jpeg"))
+        self.assertFalse(is_playlist_candidate("https://cdn.example/hls/id/thumbnails/sprite.jpg", "image/jpeg"))
+        self.assertFalse(is_playlist_candidate("https://cinesrc.st/_next/static/chunks/app.js", "application/javascript"))
+
+    def test_prefers_master_playlist_even_when_served_as_jpeg(self):
+        from app.services.cinesrc_extractor import CineSrcStreamExtractor
+        handlers = {}
+
+        class FakePage:
+            def on(self, event, fn):
+                handlers[event] = fn
+
+            def goto(self, *args, **kwargs):
+                resp_seg = mock.Mock(url="https://cdn.example/hls/x/720p/playlist_000.jpg", status=200, headers={"content-type": "image/jpeg"})
+                resp_seg.text.side_effect = AssertionError("must not read binary segment body")
+                handlers["response"](resp_seg)
+
+                resp_media = mock.Mock(
+                    url="https://cdn.example/hls/x/720p/playlist.jpg",
+                    status=200,
+                    headers={"content-type": "image/jpeg"},
+                )
+                resp_media.text.return_value = "#EXTM3U\n#EXTINF:4,\nplaylist_000.jpg\n"
+                handlers["response"](resp_media)
+
+                resp_master = mock.Mock(
+                    url="https://cdn.example/hls/x/master.m3u8",
+                    status=200,
+                    headers={"content-type": "image/jpeg"},
+                )
+                resp_master.text.return_value = (
+                    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\n1080p/playlist.jpg\n"
+                    "#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\n720p/playlist.jpg\n"
+                )
+                handlers["response"](resp_master)
+
+            def wait_for_timeout(self, ms):
+                pass
+
+        sb = mock.Mock(page=FakePage())
+        with mock.patch("app.services.cinesrc_extractor.run_in_browser", side_effect=lambda work: work(sb)):
+            streams = CineSrcStreamExtractor(timeout_seconds=1).extract_streams(1058424)
+        self.assertEqual(
+            [(s.quality, s.url) for s in streams],
+            [
+                ("1080p", "https://cdn.example/hls/x/1080p/playlist.jpg"),
+                ("720p", "https://cdn.example/hls/x/720p/playlist.jpg"),
+            ],
+        )
+
+    def test_falls_back_to_single_media_playlist(self):
+        from app.services.cinesrc_extractor import CineSrcStreamExtractor
+        handlers = {}
+
+        class FakePage:
+            def on(self, event, fn):
+                handlers[event] = fn
+
+            def goto(self, *args, **kwargs):
+                resp = mock.Mock(url="https://cdn.example/hls/x/720p/playlist.jpg", status=200, headers={"content-type": "image/jpeg"})
+                resp.text.return_value = "#EXTM3U\n#EXTINF:4,\nplaylist_000.jpg\n"
+                handlers["response"](resp)
+
+            def wait_for_timeout(self, ms):
+                pass
+
+        sb = mock.Mock(page=FakePage())
+        with mock.patch("app.services.cinesrc_extractor.run_in_browser", side_effect=lambda work: work(sb)):
+            streams = CineSrcStreamExtractor(timeout_seconds=3).extract_streams(1058424)
+        self.assertEqual([(s.quality, s.url) for s in streams], [("720p", "https://cdn.example/hls/x/720p/playlist.jpg")])
+
+
 if __name__ == "__main__":
     unittest.main()

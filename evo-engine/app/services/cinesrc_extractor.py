@@ -11,6 +11,16 @@ from app.core.stealth import StealthBrowser
 logger = logging.getLogger("evo.cinesrc_extractor")
 
 POLL_MS = 250
+PLAYLIST_PATH_RX = re.compile(r"/(?:master|playlist)\.(?:m3u8|m3u|jpg|jpeg|png|txt)$", re.IGNORECASE)
+
+
+def is_playlist_candidate(url: str, content_type: str = "") -> bool:
+    """True for URLs/responses that may hold an HLS playlist (including image-disguised ones)."""
+    low = url.lower()
+    if "/api/playlist/" in low or "mpegurl" in (content_type or "").lower():
+        return True
+    path = urllib.parse.urlsplit(low).path
+    return path.endswith((".m3u8", ".m3u")) or bool(PLAYLIST_PATH_RX.search(path))
 
 
 def height_to_quality(width: int, height: int) -> str:
@@ -54,20 +64,29 @@ class CineSrcStreamExtractor(IStreamExtractor):
         page_loaded = [False]  # did the embed page open? If not, CineSrc itself is the problem, not the title
 
         def capture(sb: StealthBrowser) -> List[Tuple[str, str]]:
-            master: List[Tuple[str, str]] = []  # at most one (url, body); a list so the handler can fill it
+            master: List[Tuple[str, str]] = []  # preferred master playlist (#EXT-X-STREAM-INF)
+            fallback: List[Tuple[str, str]] = []  # single-rendition media playlist if no master arrives
             page = sb.page
 
             def handle_response(resp):
-                if master or "/api/playlist/" not in resp.url or resp.status != 200:
+                if master or resp.status != 200:
+                    return
+                content_type = resp.headers.get("content-type", "") if getattr(resp, "headers", None) else ""
+                if not is_playlist_candidate(resp.url, content_type):
                     return
                 try:
                     text = resp.text()
                 except Exception as e:
                     logger.debug(f"Error reading playlist body: {e}")
                     return
-                if "#EXTM3U" in text:
+                if not text.lstrip().startswith("#EXTM3U"):
+                    return
+                if "#EXT-X-STREAM-INF" in text:
                     master.append((resp.url, text))
                     logger.info(f"Captured master playlist: {resp.url[:100]}...")
+                elif not fallback:
+                    fallback.append((resp.url, text))
+                    logger.info(f"Captured media playlist fallback: {resp.url[:100]}...")
 
             page.on("response", handle_response)
             try:
@@ -76,11 +95,17 @@ class CineSrcStreamExtractor(IStreamExtractor):
                 page_loaded[0] = True
             except Exception as nav_err:
                 logger.warning(f"Navigation did not finish cleanly: {nav_err}")
+            fallback_waits = 0
             for _ in range(int(self.timeout_seconds * 1000 / POLL_MS)):
                 if master:
                     break
+                if fallback:
+                    # Wait briefly after a media playlist in case its master arrives in parallel.
+                    fallback_waits += 1
+                    if fallback_waits >= 8:
+                        break
                 page.wait_for_timeout(POLL_MS)
-            return master
+            return master or fallback
 
         # A pooled browser with a fresh isolated context; images, fonts and trackers are not loaded.
         master = run_in_browser(capture)
